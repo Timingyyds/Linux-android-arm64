@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   build:
-    name: build ti.ko (${{ matrix.target }})
+    name: build ti.ko (6.6-Android15)
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -50,10 +50,6 @@ jobs:
             branch: common-android13-5.10
           - target: 5.15-Android13
             branch: common-android13-5.15
-          - target: 6.1-Android14
-            branch: common-android14-6.1
-          - target: 6.6-Android15
-            branch: common-android15-6.6
     env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
@@ -131,6 +127,18 @@ jobs:
           PY
           sed -n '648,672p' lsdriver/break_point.h
 
+      - name: 加 swap（老内核 bazel 峰值内存超过 runner 物理内存）
+        run: |
+          set -euo pipefail
+          # 5.10 / 5.15 的 kernel_aarch64 编译在 16G runner 上会被 OOM killer
+          # 以 SIGTERM(143) 杀掉 —— 实测卡在 Building kernel 十几分钟后突然退出。
+          # 加 8G swap 兜底；zram 不可用时退回磁盘 swap 文件。
+          sudo fallocate -l 8G /mnt/swapfile 2>/dev/null || sudo dd if=/dev/zero of=/mnt/swapfile bs=1M count=8192 status=none
+          sudo chmod 600 /mnt/swapfile
+          sudo mkswap /mnt/swapfile >/dev/null
+          sudo swapon /mnt/swapfile
+          free -h
+
       - name: 编译 ti.ko（${{ matrix.target }}）
         run: |
           set -euo pipefail
@@ -138,7 +146,20 @@ jobs:
           mkdir -p "$HOME_DIR"
           cp -f ~/.gitconfig "$HOME_DIR/.gitconfig" 2>/dev/null || true
           export HOME="$HOME_DIR"
-          echo "build --jobs=$(nproc)" > "$HOME/.bazelrc"
+          # 老内核（5.10/5.15）单次 bazel action 更吃内存：按“每核 3.5G”反推 jobs，
+          # 并给 bazel 自身设 JVM 上限，避免 16G 机器上 4 并发把内存打爆。
+          NPROC=$(nproc)
+          MEM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
+          JOBS=$(( MEM_MB / 3584 ))
+          [ "$JOBS" -lt 1 ] && JOBS=1
+          [ "$JOBS" -gt "$NPROC" ] && JOBS=$NPROC
+          echo "内存 ${MEM_MB}MB / ${NPROC} 核 -> bazel jobs=${JOBS}"
+          {
+            echo "build --jobs=${JOBS}"
+            echo "build --local_ram_resources=$(( MEM_MB * 3 / 4 ))"
+            echo "build --host_jvm_args=-Xmx2g"
+          } > "$HOME/.bazelrc"
+          cat "$HOME/.bazelrc"
           cd "$GITHUB_WORKSPACE"
           set +e
           printf 'n\n' | bash build_all.sh "$KERNEL_TARGET" 2>&1 | tee build.log
