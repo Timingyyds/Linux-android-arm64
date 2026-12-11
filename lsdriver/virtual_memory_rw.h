@@ -584,30 +584,36 @@ struct vmem_page_cache_entry
     phys_addr_t pa_page;    // 对应物理页基址
 };
 
-static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint8_t *user_buffer)
+static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch)
 {
     int done = 0;
-    int fail_mask = 0;
     int count;
     struct vmem_page_cache_entry cache[VMEM_PAGE_CACHE_MAX];
     unsigned int cache_used = 0;
 
-    if (!batch || !user_buffer) return -EINVAL;
+    if (!batch) return -EINVAL;
 
     count = batch->count;
     if (count <= 0) return -EINVAL;
     if (count > VMEM_BATCH_MAX) count = VMEM_BATCH_MAX;
+
+    /* 位图清零：256 条 = 8 个 uint32 */
+    for (int w = 0; w < (VMEM_BATCH_MAX / 32); w++)
+        batch->fail_mask[w] = 0;
+
+#define VMEM_BATCH_FAIL(i) (batch->fail_mask[(i) >> 5] |= (1u << ((i) & 31)))
 
     for (int i = 0; i < count; i++)
     {
         const struct vmemrw_item *it = &batch->items[i];
         int ret = -EFAULT;
 
-        /* 越界检查放在这边做，内核里不做任何假设 */
-        if (!it->len || it->len > PAGE_SIZE || it->off > 0x1000u ||
-            (uint32_t)it->off + it->len > 0x1000u)
+        /* 越界检查放在这边做，内核里不做任何假设。
+         * 数据区是结构自带的 32KB，不再是原来的 4KB user_buffer。 */
+        if (!it->len || it->len > PAGE_SIZE || it->off > VMEM_BATCH_DATA_SIZE ||
+            (uint32_t)it->off + it->len > VMEM_BATCH_DATA_SIZE)
         {
-            fail_mask |= (1 << i);
+            VMEM_BATCH_FAIL(i);
             continue;
         }
 
@@ -656,7 +662,7 @@ static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint
             if (pa_page && (va & ~PAGE_MASK) + it->len <= PAGE_SIZE)
             {
                 phys_addr_t paddr = pa_page + (va & ~PAGE_MASK);
-                ret = linear_read_physical(paddr, user_buffer + it->off, it->len);
+                ret = linear_read_physical(paddr, batch->data + it->off, it->len);
                 if (ret >= 0) ret = 0;
             }
         }
@@ -664,13 +670,13 @@ static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint
         // 缓存 miss / 跨页 / 失败时退回原路径，保证行为完全一致
         if (ret != 0)
         {
-            ret = virtual_memory_rw(request_op_vmem_read, pid, it->addr, user_buffer + it->off, it->len);
+            ret = virtual_memory_rw(request_op_vmem_read, pid, it->addr, batch->data + it->off, it->len);
         }
 
         if (ret < 0)
         {
             /* 失败时 virtual_memory_rw 已经把这段清零，客户端拿到的是 0 而不是脏数据 */
-            fail_mask |= (1 << i);
+            VMEM_BATCH_FAIL(i);
         }
         else
         {
@@ -678,7 +684,7 @@ static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint
         }
     }
 
-    batch->fail_mask = fail_mask;
+#undef VMEM_BATCH_FAIL
     return done > 0 ? done : -EFAULT;
 }
 
