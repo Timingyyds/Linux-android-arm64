@@ -1,4 +1,4 @@
-﻿
+
 #ifndef IO_STRUCT_H
 #define IO_STRUCT_H
 #include <linux/vmalloc.h>
@@ -270,6 +270,34 @@ struct virtual_memoryrw
     int size;                    // 读写的大小
 };
 
+/*
+ * 批量读：一次请求读最多 VMEM_BATCH_MAX 个不连续的小区块。
+ *
+ * 为什么需要它（实测数据，平板 6.6.139 / Android15）：
+ *   * dispatch 线程一次只处理一个请求，客户端一次最多搬 4KB；
+ *   * 线程空闲后 usleep_range(50,100)，冷态单请求 45~77us，热态只有 4~9us；
+ *   * ESP 一帧要碰 300~400 个分散的页 —— 一页一条请求，光唤醒就 15~25ms/帧。
+ * 把这些页塞进同一条请求，唤醒成本只付一次，剩下的是页表遍历 + memcpy。
+ *
+ * items[i].off = 数据写到 user_buffer 的哪个偏移，所以每条都要满足
+ * off + len <= 0x1000（user_buffer 大小）。fail_mask 第 i 位为 1 表示第 i 条没读到。
+ */
+#define VMEM_BATCH_MAX 32
+
+struct vmemrw_item
+{
+    uint64_t addr; // 目标进程虚拟地址
+    uint32_t len;  // 读取长度（<= 0x1000）
+    uint32_t off;  // 写进 user_buffer 的偏移
+};
+
+struct vmemrw_batch
+{
+    int count;     // 有效条目数（<= VMEM_BATCH_MAX）
+    int fail_mask; // 逐条结果位图（1 = 该条失败）
+    struct vmemrw_item items[VMEM_BATCH_MAX];
+};
+
 enum request_op
 {
     request_op_none,       // 空调用
@@ -309,6 +337,9 @@ enum request_op
     request_op_env_get_params, // 获取指定task环境参数
 
     request_op_kernel_exit, // 内核线程退出
+
+    /* 追加项：必须放最后，保证已有 opcode 数值不变 */
+    request_op_vmem_read_batch, // 批量读（struct vmemrw_batch）
 };
 
 // 将在队列中使用的请求实例结构体
@@ -358,5 +389,7 @@ struct request_obj
     struct break_point bp_info;
     // 环境参数信息
     struct env_params env_info;
+    // 批量读信息（追加在末尾，不影响前面所有字段偏移）
+    struct vmemrw_batch vbatch_info;
 };
 #endif // IO_STRUCT_H
