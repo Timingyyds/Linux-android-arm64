@@ -1,0 +1,217 @@
+name: Build lsdriver.ko (Android arm64)
+
+# 使用仓库自带的 ddk_build_all.sh + ghcr.io/ylarod/ddk 环境（README 12.1 指定的 DDK 环境），
+# 不引入任何额外源码或工具链，产物为各内核版本的 lsdriver.ko。
+
+on:
+  workflow_dispatch:
+    inputs:
+      targets:
+        description: '目标内核（空格分隔，留空=全部）：android17-6.18 android16-6.12 android15-6.6 android14-6.1 android14-5.15 android13-5.15 android13-5.10 android12-5.10'
+        required: false
+        default: ''
+      strip:
+        description: '是否剥离调试符号（y/n）'
+        required: false
+        default: 'n'
+  push:
+    branches: [ main ]
+    paths:
+      - 'lsdriver/**'
+      - 'ddk_build_all.sh'
+      - '.github/workflows/build-ko.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ko-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DDK_REGISTRY: ghcr.io/ylarod/ddk
+
+jobs:
+  plan:
+    name: 解析构建目标
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+      count: ${{ steps.gen.outputs.count }}
+    steps:
+      - name: 生成构建矩阵
+        id: gen
+        env:
+          REQUESTED: ${{ github.event.inputs.targets }}
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, os
+
+          # 与 ddk_build_all.sh 中的 TARGET_ORDER 保持一致
+          known = [
+              "android17-6.18",
+              "android16-6.12",
+              "android15-6.6",
+              "android14-6.1",
+              "android14-5.15",
+              "android13-5.15",
+              "android13-5.10",
+              "android12-5.10",
+          ]
+
+          requested = (os.environ.get("REQUESTED") or "").split()
+          if requested:
+              unknown = [t for t in requested if t not in known]
+              if unknown:
+                  raise SystemExit(f"未知目标: {' '.join(unknown)}")
+              selected = [t for t in known if t in requested]
+          else:
+              selected = known
+
+          print("matrix=" + json.dumps(selected))
+          print("count=" + str(len(selected)))
+          PY
+
+      - name: 输出计划
+        run: echo "将构建 ${{ steps.gen.outputs.count }} 个目标：${{ steps.gen.outputs.matrix }}"
+
+  build:
+    name: ${{ matrix.target }}
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: 检出源码（仅驱动与其构建脚本）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          filter: blob:none
+          sparse-checkout: |
+            lsdriver
+            ddk_build_all.sh
+            packer.sh
+          sparse-checkout-cone-mode: false
+
+      - name: 准备输出目录
+        run: |
+          mkdir -p dist
+          git log -1 --format='%H %s' | tee dist/source-commit.txt
+          df -h / | tail -1
+
+      - name: 拉取 DDK 镜像 ${{ matrix.target }}
+        run: docker pull "$DDK_REGISTRY:${{ matrix.target }}"
+
+      - name: 编译 lsdriver.ko（${{ matrix.target }}）
+        env:
+          STRIP_INPUT: ${{ github.event.inputs.strip }}
+        run: |
+          docker run --rm \
+            -v "$PWD":/work \
+            -w /work \
+            -e DRIVER_SRC=/work/lsdriver \
+            -e TARGETS="${{ matrix.target }}" \
+            -e STRIP="${STRIP_INPUT:-n}" \
+            -e CLANG_ROOT=/opt/ddk/clang \
+            -e KERNELS_ROOT=/opt/ddk/kdir \
+            "$DDK_REGISTRY:${{ matrix.target }}" \
+            bash /work/ddk_build_all.sh
+
+      - name: 校验产物并整理
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          src="lsdriver/${TARGET}lsdriver.ko"
+          if [[ ! -f "$src" ]]; then
+            echo "::error::未生成 $src"
+            exit 1
+          fi
+
+          docker run --rm -v "$PWD":/work -w /work "$DDK_REGISTRY:${TARGET}" bash -c '
+            set -e
+            f="lsdriver/'"${TARGET}"'lsdriver.ko"
+            echo "--- file ---"; ls -l "$f"
+            echo "--- ELF ---"; llvm-readelf -h "$f" | grep -E "Class|Machine|Type"
+            echo "--- modinfo ---"; llvm-readelf -p .modinfo "$f" | sed -n "1,40p" || true
+          ' | tee "dist/${TARGET}-inspect.txt"
+
+          cp "$src" "dist/lsdriver-${TARGET}.ko"
+          sha256sum "dist/lsdriver-${TARGET}.ko" | tee "dist/lsdriver-${TARGET}.sha256"
+
+      - name: 写入任务摘要
+        if: always()
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          {
+            echo "### lsdriver.ko / ${TARGET}"
+            echo
+            if [[ -f "dist/lsdriver-${TARGET}.ko" ]]; then
+              echo '```'
+              ls -lh "dist/lsdriver-${TARGET}.ko"
+              grep -a -o 'vermagic=[^ ]*' "dist/lsdriver-${TARGET}.ko" | head -1 || true
+              echo '```'
+            else
+              echo "构建失败，查看上方日志。"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ko-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: warn
+          retention-days: 30
+
+  package:
+    name: 汇总产物
+    needs: [plan, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下载全部产物
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ko-*
+          merge-multiple: true
+          path: dist
+
+      - name: 生成校验与清单
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -lh dist || true
+          if compgen -G "dist/*.ko" > /dev/null; then
+            sha256sum dist/*.ko > dist/SHA256SUMS.txt
+            cat dist/SHA256SUMS.txt
+          else
+            echo "没有可汇总的 .ko 产物"
+          fi
+          {
+            echo "### 构建汇总"
+            echo
+            echo "| 目标 | 结果 |"
+            echo "| --- | --- |"
+            echo "构建任务结果：${{ needs.build.result }}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 上传汇总包
+        uses: actions/upload-artifact@v4
+        with:
+          name: lsdriver-ko-all
+          path: dist/*
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: 构建失败则标记
+        if: needs.build.result != 'success'
+        run: |
+          echo "::error::部分目标构建失败，详见各矩阵任务日志"
+          exit 1
