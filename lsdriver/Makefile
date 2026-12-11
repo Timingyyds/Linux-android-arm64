@@ -94,8 +94,11 @@ ccflags-y += -fno-stack-protector
 # 模块这边已经把栈保护整个关掉了（-fno-stack-protector），这个寄存器给谁都一样，
 # 所以把内核传进来的值统一换掉，避免外部模块编译被它挡住。
 # 注意：只影响本模块的编译参数，不改内核本身。
+# 注意：不能只换值（试过换成 sp，clang 一样报 invalid value），这个 clang 对 aarch64
+# 根本不接受 -mstack-protector-guard-reg 这个选项，所以整条删掉。
+# 模块已经用 -fno-stack-protector 关掉栈保护，删掉它不影响任何代码生成。
 ifneq ($(filter -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS)),)
-KBUILD_CFLAGS := $(filter-out -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS)) -mstack-protector-guard-reg=sp
+KBUILD_CFLAGS := $(filter-out -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS))
 endif
 
 # 省略帧指针：释放 x29 并减少函数入口和返回路径的压栈、出栈操作。
