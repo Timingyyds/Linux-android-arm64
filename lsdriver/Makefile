@@ -88,6 +88,16 @@ ccflags-y += -std=gnu11
 # 关闭栈保护器：移除函数入口 canary 装载和返回前 canary 校验。
 ccflags-y += -fno-stack-protector
 
+# ── 6.12+ 的 Kbuild 会额外传 -mstack-protector-guard-reg=tpidrro_el0 ──────────
+# 部分 clang（Kleaf 里叫 clang-real）不接受 tpidrro_el0 这个值，直接报
+#   clang: error: invalid value 'tpidrro_el0' in 'mstack-protector-guard-reg='
+# 模块这边已经把栈保护整个关掉了（-fno-stack-protector），这个寄存器给谁都一样，
+# 所以把内核传进来的值统一换掉，避免外部模块编译被它挡住。
+# 注意：只影响本模块的编译参数，不改内核本身。
+ifneq ($(filter -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS)),)
+KBUILD_CFLAGS := $(filter-out -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS)) -mstack-protector-guard-reg=sp
+endif
+
 # 省略帧指针：释放 x29 并减少函数入口和返回路径的压栈、出栈操作。
 ccflags-y += -fomit-frame-pointer
 
