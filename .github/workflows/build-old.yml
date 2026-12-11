@@ -36,7 +36,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 1
       matrix:
         include:
           - target: 5.10-Android12
@@ -123,6 +123,12 @@ jobs:
           PY
           sed -n '648,672p' lsdriver/break_point.h
 
+      - name: 装构建依赖（5.10-Android12 会自己编 dtc，缺 libyaml-dev 报 yaml.h not found）
+        run: |
+          sudo apt-get update -qq || true
+          sudo apt-get install -y -qq libyaml-dev device-tree-compiler bison flex libssl-dev || true
+          dpkg -l | grep -E 'libyaml-dev|device-tree-compiler' || true
+
       - name: 加 swap（防止 Kleaf 构建被 OOM 打死）
         run: |
           # runner 上 /swapfile 可能已存在或被占用（实测报 dd: IO error: Text file busy），
@@ -144,7 +150,7 @@ jobs:
           mkdir -p "$HOME_DIR"
           cp -f ~/.gitconfig "$HOME_DIR/.gitconfig" 2>/dev/null || true
           export HOME="$HOME_DIR"
-          echo "build --jobs=4" > "$HOME/.bazelrc"
+          echo "build --jobs=2 --local_ram_resources=6144 --local_cpu_resources=2" > "$HOME/.bazelrc"
           cd "$GITHUB_WORKSPACE"
           set +e
           printf 'n\n' | bash build_all.sh "$KERNEL_TARGET" 2>&1 | tee build.log
