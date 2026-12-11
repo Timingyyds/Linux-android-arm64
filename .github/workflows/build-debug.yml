@@ -154,6 +154,18 @@ jobs:
           echo "build_all.sh exit=$status"
           exit "$status"
 
+      - name: 抓失败的 mod.c（定位用）
+        if: always()
+        run: |
+          set +e
+          for f in lsdriver/*.mod.c lsdriver/.*.mod.c; do
+            [[ -f "$f" ]] || continue
+            echo "===== $f ====="
+            cat -n "$f" | sed -n '1,60p'
+          done
+          echo "===== Makefile.modfinal 关键行 ====="
+          grep -n 'KBUILD_CFLAGS\|c_flags' "$RUNNER_TEMP/kernels/$KERNEL_TARGET/common/scripts/Makefile.modfinal" | head -20
+
       - name: 整理产物
         if: always()
         run: |
