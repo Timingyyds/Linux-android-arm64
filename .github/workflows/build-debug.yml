@@ -120,6 +120,24 @@ jobs:
           PY
           sed -n '648,672p' lsdriver/break_point.h
 
+      - name: 修 modfinal 的编译 flag（6.12/6.18 模块元数据编译）
+        run: |
+          set -euo pipefail
+          SRC="$RUNNER_TEMP/kernels/$KERNEL_TARGET/common"
+          # 外部模块的 .mod.o / .module-common.o 由 scripts/Makefile.modfinal 编译，
+          # 它在独立子 make 里跑、不读我们的 Makefile，所以 KBUILD_CFLAGS 过滤在那边无效。
+          # 唯一干净做法：在同步下来的内核树里给 modfinal 的 KBUILD_CFLAGS 套 filter-out。
+          # 只动 modfinal（只影响模块元数据），不碰内核本体。
+          f="$SRC/scripts/Makefile.modfinal"
+          if [[ -f "$f" ]]; then
+            grep -n 'KBUILD_CFLAGS' "$f" || true
+            sed -i 's/\$(KBUILD_CFLAGS)/$(filter-out -mstack-protector-guard-reg=%,$(KBUILD_CFLAGS))/g' "$f"
+            echo "--- patched ---"
+            grep -n 'KBUILD_CFLAGS' "$f" || true
+          else
+            echo "Makefile.modfinal 不存在，跳过"
+          fi
+
       - name: 编译 ti.ko（${{ matrix.target }}）
         run: |
           set -euo pipefail
