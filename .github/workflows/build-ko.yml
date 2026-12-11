@@ -178,4 +178,4 @@ jobs:
           name: lsdriver-ko-${{ env.KERNEL_TARGET }}
           path: dist/*
           if-no-files-found: warn
-          retention-days: 30
+          retention-days: 90
