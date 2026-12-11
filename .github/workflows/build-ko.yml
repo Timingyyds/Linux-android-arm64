@@ -167,7 +167,7 @@ jobs:
           # 按"每并发 7G"保守反推，并且 5.1x 硬性封顶 2。
           JOBS=$(( MEM_MB / 7168 ))
           case "$KERNEL_TARGET" in
-            5.10-*|5.15-*) JOBS=2 ;;
+            5.10-*|5.15-*) JOBS=1 ;;
           esac
           [ "$JOBS" -lt 1 ] && JOBS=1
           [ "$JOBS" -gt "$NPROC" ] && JOBS=$NPROC
