@@ -1,12 +1,16 @@
-name: Build lsdriver.ko (6.6 / Android 15)
+name: Build ti.ko (multi-kernel 5.10 ~ 6.6)
 
-# 使用仓库自带的 build_all.sh + 完整 AOSP 内核源码树（/root/<版本> + Bazel/Kleaf），
-# 不使用 DDK 镜像。目标内核固定为 6.6-Android15，对应 manifest 分支 common-android15-6.6。
+# 多版本矩阵：一次触发把 5.10 ~ 6.6 区间的目标内核全编译一遍。
+# 模块名已从 lsdriver 改成 ti（Makefile obj-m += ti.o），产物为 ti.ko，modinfo name=ti。
 #
-# 脚本本身不做修改，只为其准备好它期望的环境：
-#   KERNELS_ROOT=/root         -> 软链到实际同步出的内核源码树
-#   DRIVER_SRC=/mnt/e/1.CodeRepository/Android/Kernel/lsdriver -> 软链到本仓库 lsdriver/
-#   STRIP 交互                 -> 通过 stdin 传入 n（保留符号）
+# 目标内核与本机实测对应关系：
+#   5.10-Android12   Legacy 构建路径（build_all.sh 内部分支）
+#   5.10-Android13   Bazel/Kleaf
+#   5.15-Android13   Bazel/Kleaf
+#   6.1-Android14    Bazel/Kleaf
+#   6.6-Android15    Bazel/Kleaf（当前平板 iPA2691 在用）
+# 说明：Android kernel 没有 6.8 这个 LTS 分支，6.6 之后直接是 6.12(Android16) / 6.18(Android17)，
+#      需要更新的就单独加进下面的 matrix。
 
 on:
   workflow_dispatch:
@@ -22,19 +26,34 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-ko-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  KERNEL_TARGET: 6.6-Android15
-  MANIFEST_BRANCH: common-android15-6.6
-  MANIFEST_URL: https://android.googlesource.com/kernel/manifest
+  group: build-ko-${{ github.ref }}-${{ matrix.target }}
+  cancel-in-progress: false
 
 jobs:
   build:
-    name: build lsdriver.ko (6.6-Android15)
+    name: build ti.ko (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: 5.10-Android12
+            branch: common-android12-5.10
+          - target: 5.10-Android13
+            branch: common-android13-5.10
+          - target: 5.15-Android13
+            branch: common-android13-5.15
+          - target: 6.1-Android14
+            branch: common-android14-6.1
+          - target: 6.6-Android15
+            branch: common-android15-6.6
+
+    env:
+      KERNEL_TARGET: ${{ matrix.target }}
+      MANIFEST_BRANCH: ${{ matrix.branch }}
+      MANIFEST_URL: https://android.googlesource.com/kernel/manifest
+
     steps:
       - name: 检出源码
         uses: actions/checkout@v4
@@ -63,7 +82,7 @@ jobs:
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global color.ui false
 
-      - name: 同步内核源码（${{ env.MANIFEST_BRANCH }}）
+      - name: 同步内核源码（${{ matrix.branch }}）
         run: |
           set -euo pipefail
           SRC="$RUNNER_TEMP/kernels/$KERNEL_TARGET"
@@ -74,22 +93,17 @@ jobs:
           echo "--- 源码树大小 ---"
           du -sh "$SRC" 2>/dev/null || true
           echo "--- 根目录 ---"
-          ls -1 "$SRC"
+          ls -1 "$SRC" | head -20
 
       - name: 准备 build_all.sh 期望的路径
         run: |
           set -euo pipefail
           SRC="$RUNNER_TEMP/kernels/$KERNEL_TARGET"
-
-          # KERNELS_ROOT=/root，脚本内部拼接 /root/<目标名>
           sudo mkdir -p /root
           sudo chmod 755 /root
           sudo ln -sfn "$SRC" "/root/$KERNEL_TARGET"
-
-          # DRIVER_SRC 写死为作者本机路径，这里软链到仓库内的驱动源码
           sudo mkdir -p /mnt/e/1.CodeRepository/Android/Kernel
           sudo ln -sfn "$GITHUB_WORKSPACE/lsdriver" /mnt/e/1.CodeRepository/Android/Kernel/lsdriver
-
           ls -ld "/root/$KERNEL_TARGET" /mnt/e/1.CodeRepository/Android/Kernel/lsdriver
           ls -1 "$GITHUB_WORKSPACE/lsdriver" | head
 
@@ -99,9 +113,7 @@ jobs:
           # 上游 break_point.h 引入的是 ptebp 快照头 arm64_ptedbg-20260822-000439.h，
           # 该文件依赖 emu_inst_result / EMU_INST_HANDLED / arm64_sync_code_range_all_cpus /
           # g_ptebp_current，这些符号在仓库中并不存在，导致编译中断。
-          # 改回仓库内自洽的 arm64_ptedbg.h，并补回快照头提供的两个兜底条件：
-          #   1. ARCH_VM_PKEY_FLAGS：内核 VM_FLAGS_CLEAR 会展开它，arm64 未定义
-          #   2. g_ptebp_current -> canonical 头里的 g_ptebp_info
+          # 改回仓库内自洽的 arm64_ptedbg.h，并补回快照头提供的两个兜底条件。
           python3 - <<'PY'
           p = 'lsdriver/break_point.h'
           s = open(p, encoding='utf-8').read()
@@ -114,16 +126,14 @@ jobs:
           PY
           sed -n '648,672p' lsdriver/break_point.h
 
-      - name: 编译 lsdriver.ko（${{ env.KERNEL_TARGET }}）
+      - name: 编译 ti.ko（${{ matrix.target }}）
         run: |
           set -euo pipefail
-          # bazel 缓存放到大容量磁盘，避免写满根分区
           export HOME_DIR="$RUNNER_TEMP/bazel-home"
           mkdir -p "$HOME_DIR"
           cp -f ~/.gitconfig "$HOME_DIR/.gitconfig" 2>/dev/null || true
           export HOME="$HOME_DIR"
           echo "build --jobs=$(nproc)" > "$HOME/.bazelrc"
-
           cd "$GITHUB_WORKSPACE"
           set +e
           printf 'n\n' | bash build_all.sh "$KERNEL_TARGET" 2>&1 | tee build.log
@@ -138,7 +148,8 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           shopt -s nullglob
-          for f in "lsdriver/byte_stream/${KERNEL_TARGET}.ko" "lsdriver/${KERNEL_TARGET}.ko"; do
+          # 模块名现在是 ti，build_all.sh 会把 ti.ko 复制成 <target>.ko；两种名字都收
+          for f in lsdriver/byte_stream/*.ko lsdriver/*.ko; do
             [[ -f "$f" ]] || continue
             cp -f "$f" "dist/$(basename "$f")"
             echo "产物: $f"
@@ -159,7 +170,7 @@ jobs:
         if: always()
         run: |
           {
-            echo "### lsdriver.ko / ${KERNEL_TARGET}"
+            echo "### ti.ko / ${KERNEL_TARGET}"
             echo
             if compgen -G "dist/*.ko" > /dev/null; then
               echo '```'
@@ -175,7 +186,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: lsdriver-ko-${{ env.KERNEL_TARGET }}
+          name: ti-ko-${{ matrix.target }}
           path: dist/*
           if-no-files-found: warn
           retention-days: 90
