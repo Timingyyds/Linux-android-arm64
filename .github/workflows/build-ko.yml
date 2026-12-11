@@ -36,25 +36,37 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.gen.outputs.matrix }}
+    steps:
+      - id: gen
+        env:
+          TARGET: ${{ github.event.inputs.target }}
+        run: |
+          python3 - <<'PYCODE' >> "$GITHUB_OUTPUT"
+          import json, os
+          all_targets = {
+            "5.10-Android12": "common-android12-5.10",
+            "5.10-Android13": "common-android13-5.10",
+            "5.15-Android13": "common-android13-5.15",
+            "6.1-Android14":  "common-android14-6.1",
+            "6.6-Android15":  "common-android15-6.6",
+          }
+          t = (os.environ.get("TARGET") or "").strip()
+          chosen = [t] if t else list(all_targets)
+          print("matrix=" + json.dumps([{"target":k,"branch":all_targets[k]} for k in chosen]))
+          PYCODE
+
   build:
     name: build ti.ko (${{ matrix.target }})
-    if: github.event.inputs.target == '' || github.event.inputs.target == matrix.target
+    needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - target: 5.10-Android12
-            branch: common-android12-5.10
-          - target: 5.10-Android13
-            branch: common-android13-5.10
-          - target: 5.15-Android13
-            branch: common-android13-5.15
-          - target: 6.1-Android14
-            branch: common-android14-6.1
-          - target: 6.6-Android15
-            branch: common-android15-6.6
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
