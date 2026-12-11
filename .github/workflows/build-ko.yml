@@ -98,15 +98,21 @@ jobs:
           set -euo pipefail
           # 上游 break_point.h 引入的是 ptebp 快照头 arm64_ptedbg-20260822-000439.h，
           # 该文件依赖 emu_inst_result / EMU_INST_HANDLED / arm64_sync_code_range_all_cpus /
-          # g_ptebp_current，这些符号在仓库中始终不存在，导致编译中断。
-          # 这里改回仓库内自洽的 arm64_ptedbg.h，并把唯一一处 g_ptebp_current 换成该头提供的 g_ptebp_info。
-          f=lsdriver/break_point.h
-          sed -i 's|^//#include "arm64_ptedbg.h"$|#include "arm64_ptedbg.h"|' "$f"
-          sed -i 's|^#include "arm64_ptedbg-20260822-000439.h"$|/* ptebp 快照头依赖未提交的符号，改用 arm64_ptedbg.h */|' "$f"
-          sed -i 's|struct break_point \*info = g_ptebp_current.info;|struct break_point *info = READ_ONCE(g_ptebp_info);|' "$f"
-          sed -n '645,670p' "$f"
-          echo "--- diff ---"
-          git diff --stat -- "$f" || true
+          # g_ptebp_current，这些符号在仓库中并不存在，导致编译中断。
+          # 改回仓库内自洽的 arm64_ptedbg.h，并补回快照头提供的两个兜底条件：
+          #   1. ARCH_VM_PKEY_FLAGS：内核 VM_FLAGS_CLEAR 会展开它，arm64 未定义
+          #   2. g_ptebp_current -> canonical 头里的 g_ptebp_info
+          python3 - <<'PY'
+          p = 'lsdriver/break_point.h'
+          s = open(p, encoding='utf-8').read()
+          s = s.replace('//#include "arm64_ptedbg.h"', '#include "arm64_ptedbg.h"')
+          s = s.replace('#include "arm64_ptedbg-20260822-000439.h"',
+                        '#ifndef ARCH_VM_PKEY_FLAGS\n#define ARCH_VM_PKEY_FLAGS 0\n#endif')
+          s = s.replace('struct break_point *info = g_ptebp_current.info;',
+                        'struct break_point *info = READ_ONCE(g_ptebp_info);')
+          open(p, 'w', encoding='utf-8', newline='\n').write(s)
+          PY
+          sed -n '648,672p' lsdriver/break_point.h
 
       - name: 编译 lsdriver.ko（${{ env.KERNEL_TARGET }}）
         run: |
