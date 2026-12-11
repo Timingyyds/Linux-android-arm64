@@ -558,4 +558,54 @@ static int virtual_memory_rw(enum request_op op, pid_t pid, uint64_t vaddr, void
     return (bytes_done == 0) ? status : (int)bytes_done;
 }
 
+/*
+ * 批量读：一条请求里读最多 VMEM_BATCH_MAX 个不连续区块。
+ *
+ * 目标进程的 mm 在 virtual_memory_rw() 里已经按 pid 缓存，所以逐条调用它只是
+ * 多做几次页表遍历，没有额外的进程查找开销；省掉的正是最贵的「一次线程唤醒」。
+ * 每条都在 user_buffer 的独立偏移上落地，互不覆盖。
+ *
+ * 返回：成功条数（>0）；全部失败返回 -EFAULT；参数非法返回 -EINVAL。
+ */
+static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint8_t *user_buffer)
+{
+    int done = 0;
+    int fail_mask = 0;
+    int count;
+
+    if (!batch || !user_buffer) return -EINVAL;
+
+    count = batch->count;
+    if (count <= 0) return -EINVAL;
+    if (count > VMEM_BATCH_MAX) count = VMEM_BATCH_MAX;
+
+    for (int i = 0; i < count; i++)
+    {
+        const struct vmemrw_item *it = &batch->items[i];
+        int ret;
+
+        /* 越界检查放在这边做，内核里不做任何假设 */
+        if (!it->len || it->len > PAGE_SIZE || it->off > 0x1000u ||
+            (uint32_t)it->off + it->len > 0x1000u)
+        {
+            fail_mask |= (1 << i);
+            continue;
+        }
+
+        ret = virtual_memory_rw(request_op_vmem_read, pid, it->addr, user_buffer + it->off, it->len);
+        if (ret < 0)
+        {
+            /* 失败时 virtual_memory_rw 已经把这段清零，客户端拿到的是 0 而不是脏数据 */
+            fail_mask |= (1 << i);
+        }
+        else
+        {
+            done++;
+        }
+    }
+
+    batch->fail_mask = fail_mask;
+    return done > 0 ? done : -EFAULT;
+}
+
 #endif // VIRTUAL_MEMORY_RW_H
