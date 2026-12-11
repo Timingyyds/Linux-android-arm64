@@ -50,10 +50,6 @@ jobs:
             branch: common-android13-5.10
           - target: 5.15-Android13
             branch: common-android13-5.15
-          - target: 6.1-Android14
-            branch: common-android14-6.1
-          - target: 6.6-Android15
-            branch: common-android15-6.6
     env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
