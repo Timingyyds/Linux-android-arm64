@@ -9,6 +9,7 @@
 #include <uapi/linux/sched/types.h>
 #include <linux/kthread.h>
 #include <linux/delay.h>
+#include <linux/ktime.h>
 #include <linux/jiffies.h>
 #include <linux/mm.h>
 #include <linux/pagemap.h>
@@ -86,14 +87,17 @@ struct task_struct *volatile ls_process_task = 0;
 //     return 0;
 // }
 
+#define LSDRIVER_HOT_WINDOW_MS 3
+
 static int DispatchThreadFunction(void *data)
 {
-    // 自旋计数器：用来记录我们空转了多久
-    int spin_count = 0;
+    // 热窗口：最后一次请求之后保持空转的时间（见下方「暂时没活干」分支的说明）
+    ktime_t hot_until = ktime_set(0, 0);
     while (dispatch_thread_task)
     {
         if (ls_process_task)
         {
+
             /*
             不使用__atomic_exchange_n 是性能问题：
             内核轮询到部分时没任务会反复执行swpa wzr, w8, [addr]交换，开销比只读大几倍
@@ -107,8 +111,6 @@ static int DispatchThreadFunction(void *data)
             */
             if (__atomic_load_n(&req->kernel, __ATOMIC_ACQUIRE)) // 确实有任务
             {
-                // 有活干，重置计数器
-                spin_count = 0;
 
                 //__ATOMIC_RELAXED标志在ARM下编译出来的就是普通的LDR和STR了，各种场景下汇编看了多次了
                 __atomic_store_n(&req->kernel, 0, __ATOMIC_RELAXED); // 清除请求标志
@@ -125,6 +127,17 @@ static int DispatchThreadFunction(void *data)
                     break;
                 case request_op_vmem_info:
                     __atomic_store_n(&req->status, virtual_memory_enum(req->tgid, &req->vmem_info), __ATOMIC_RELAXED);
+                    break;
+                case request_op_vmem_read_batch:
+                    /*
+                     * 批量读：一次请求搬最多 32 个分散区块（共用 user_buffer）。
+                     * 目的只有一个 —— 把「一页一次线程唤醒」变成「一条请求一批页」，
+                     * 客户端实测单请求冷态 45~77us，热态 4~9us，批量后差距不再放大到整帧。
+                     */
+                    __atomic_store_n(&req->status,
+                                     virtual_memory_batch_read(req->tgid, &req->vbatch_info,
+                                                               req->vmemrw_info.user_buffer),
+                                     __ATOMIC_RELAXED);
                     break;
                 case request_op_touch_init:
                     __atomic_store_n(&req->status, v_touch_init(req->vinput_info.request_virtual_slots, &req->vinput_info.POSITION_X, &req->vinput_info.POSITION_Y), __ATOMIC_RELAXED);
@@ -195,24 +208,36 @@ static int DispatchThreadFunction(void *data)
                     break;
                 }
                 __atomic_store_n(&req->user, 1, __ATOMIC_RELEASE); // 通知用户层完成
+                // 处理完一条请求就点火：只要客户端连续提交，热窗口一直往后推，线程不睡眠
+                hot_until = ktime_add_ms(ktime_get(), LSDRIVER_HOT_WINDOW_MS);
             }
             else
             {
-                // 暂时没活干
-
-                // 策略：前 5000 次循环死等（极速响应），超过后才睡觉
-                if (spin_count < 5000)
+                /*
+                 * 暂时没活干。
+                 *
+                 * 原策略是「前 5000 次空转死等，之后 usleep_range(50,100)」：
+                 * 5000 次空转只相当于几微秒，而客户端两次请求之间（追指针、算数组下标）
+                 * 普遍有几十微秒的空档 —— 线程几乎每两条请求就睡一次，
+                 * 醒来一次 50~100us，实测单请求冷态 45~77us、热态只有 4~9us。
+                 * 一帧 300~400 个请求 → 全部按冷态算就是 15~25ms，绘制直接卡死。
+                 *
+                 * 改成「按时间保持热窗口」：最后一次请求之后 HOT_WINDOW_NS 内继续空转，
+                 * 超过窗口才睡，而且睡眠粒度从 50~100us 缩到 10~20us。
+                 * 热窗口取 3ms：足够覆盖两帧之间的所有停顿（ESP 一帧 8~16ms，
+                 * 数据线程是连续请求，帧内不会出现 3ms 的静默），
+                 * 又不会因为长时间空转在 SCHED_FIFO 50 上把 CPU 烧掉。
+                 */
+                if (ktime_before(ktime_get(), hot_until))
                 {
-                    spin_count++;
-                    //cpu_relax(); // arm64下yield等同于nop
+                    // 还在热窗口内：继续空转，下一条请求立刻就能被取走
+                    cpu_relax();
                 }
                 else
                 {
-                    // 既不占 CPU，也能快速醒来
-                    usleep_range(50, 100);
-
-                    // 这里不要重置 spin_count，
-                    // 保持睡眠状态直到下一个任务到来，做到了有任务超高性能响应，没任务超低消耗;
+                    usleep_range(10, 20);
+                    // 醒来后不要重置热窗口：由下一条真实请求重新点火，
+                    // 这样没活干的时候依然是超低消耗。
                 }
             }
         }
