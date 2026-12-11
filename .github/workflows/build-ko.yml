@@ -179,6 +179,10 @@ jobs:
           cat "$HOME/.bazelrc"
           cd "$GITHUB_WORKSPACE"
           set +e
+          # legacy(5.10-Android12) 用预编译 clang r416183b，其搜索路径不含 /usr/include，
+          # 导致 scripts/dtc/yamltree.c 找不到 yaml.h。这里显式传入系统 include。
+          export HOSTCFLAGS="-I/usr/include -I/usr/include/x86_64-linux-gnu"
+          export HOSTLDFLAGS="-lyaml"
           printf 'n\n' | bash build_all.sh "$KERNEL_TARGET" 2>&1 | tee build.log
           status=${PIPESTATUS[1]}
           set -e
