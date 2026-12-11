@@ -125,11 +125,17 @@ jobs:
 
       - name: 加 swap（防止 Kleaf 构建被 OOM 打死）
         run: |
-          sudo fallocate -l 8G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=8192
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          # runner 上 /swapfile 可能已存在或被占用（实测报 dd: IO error: Text file busy），
+          # 所以用独立文件名，并且每一步都允许失败 —— 绝不能因为加 swap 失败把整个 job 带崩。
+          set +e
+          sudo swapoff /swapfile2 2>/dev/null
+          sudo rm -f /swapfile2 2>/dev/null
+          sudo fallocate -l 8G /swapfile2 2>/dev/null || sudo dd if=/dev/zero of=/swapfile2 bs=1M count=8192 status=none 2>/dev/null
+          sudo chmod 600 /swapfile2 2>/dev/null
+          sudo mkswap /swapfile2 2>/dev/null
+          sudo swapon /swapfile2 2>/dev/null
           free -h
+          set -e
 
       - name: 编译 ti.ko（${{ matrix.target }}）
         run: |
