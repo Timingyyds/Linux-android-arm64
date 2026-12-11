@@ -44,8 +44,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: 5.10-Android12
-            branch: common-android12-5.10
+          - target: 6.6-Android15
+            branch: common-android15-6.6
     env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
