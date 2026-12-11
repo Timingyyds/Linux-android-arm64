@@ -178,7 +178,17 @@ cleanup_driver_build_on_exit() {
 handle_output() {
     local version="$1"
     local clang_path="${2:-}"
-    local source_ko="$DRIVER_SRC/lsdriver.ko"
+    # 模块名可配置（现在是 ti）。按 ti.ko -> lsdriver.ko -> 目录里任意 .ko 的顺序找，
+    # 这样改 obj-m 名字不用再回来改脚本。
+    local source_ko=""
+    local cand
+    for cand in "$DRIVER_SRC/ti.ko" "$DRIVER_SRC/lsdriver.ko"; do
+        if [[ -f "$cand" ]]; then source_ko="$cand"; break; fi
+    done
+    if [[ -z "$source_ko" ]]; then
+        source_ko=$(ls -1 "$DRIVER_SRC"/*.ko 2>/dev/null | head -1)
+    fi
+    if [[ -z "$source_ko" ]]; then source_ko="$DRIVER_SRC/ti.ko"; fi
     local target_ko="$DRIVER_SRC/${version}.ko"
 
     if [[ ! -f "$source_ko" ]]; then
