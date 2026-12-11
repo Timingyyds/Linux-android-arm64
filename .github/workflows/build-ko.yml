@@ -32,7 +32,7 @@ env:
 
 jobs:
   build:
-    name: build lsdriver.ko (${{ env.KERNEL_TARGET }})
+    name: build lsdriver.ko (6.6-Android15)
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
