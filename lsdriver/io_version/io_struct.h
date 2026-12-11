@@ -271,31 +271,35 @@ struct virtual_memoryrw
 };
 
 /*
- * 批量读：一次请求读最多 VMEM_BATCH_MAX 个不连续的小区块。
+ * 批量读：一次请求读最多 VMEM_BATCH_MAX 个不连续的小区块，数据直接落在
+ * 本结构自带的 32KB data 区里（不再借用 vmemrw_info 的 4KB user_buffer）。
  *
- * 为什么需要它（实测数据，平板 6.6.139 / Android15）：
- *   * dispatch 线程一次只处理一个请求，客户端一次最多搬 4KB；
- *   * 线程空闲后 usleep_range(50,100)，冷态单请求 45~77us，热态只有 4~9us；
- *   * ESP 一帧要碰 300~400 个分散的页 —— 一页一条请求，光唤醒就 15~25ms/帧。
- * 把这些页塞进同一条请求，唤醒成本只付一次，剩下的是页表遍历 + memcpy。
+ * 为什么扩大（实测 6.6.139）：
+ *   * dispatch 线程一次只处理一条请求，冷态 45~77us、热态 4~9us；
+ *   * 原来 32 条/请求、每条共用一个 4KB buffer，1 万条要 313 条请求；
+ *   * 改成 256 条/请求 + 32KB 独立数据区后，1 万条只需约 40 条请求，
+ *     唤醒与握手成本再降 8 倍；配合 dispatch FIFO 1 + 同页缓存，
+ *     帧内几乎不再出现「读一次卡一下」。
  *
- * items[i].off = 数据写到 user_buffer 的哪个偏移，所以每条都要满足
- * off + len <= 0x1000（user_buffer 大小）。fail_mask 第 i 位为 1 表示第 i 条没读到。
+ * items[i].off 是数据在 data[] 里的偏移，必须满足 off + len <= 0x8000。
+ * fail_mask 是 256 位的逐条结果位图：第 i 条失败 = fail_mask[i>>5] & (1u << (i&31))。
  */
-#define VMEM_BATCH_MAX 32
+#define VMEM_BATCH_MAX 256
+#define VMEM_BATCH_DATA_SIZE 0x8000
 
 struct vmemrw_item
 {
     uint64_t addr; // 目标进程虚拟地址
     uint32_t len;  // 读取长度（<= 0x1000）
-    uint32_t off;  // 写进 user_buffer 的偏移
+    uint32_t off;  // 数据在 vmemrw_batch.data[] 里的偏移
 };
 
 struct vmemrw_batch
 {
-    int count;     // 有效条目数（<= VMEM_BATCH_MAX）
-    int fail_mask; // 逐条结果位图（1 = 该条失败）
+    int count;                          // 有效条目数（<= VMEM_BATCH_MAX）
+    uint32_t fail_mask[VMEM_BATCH_MAX / 32]; // 逐条结果位图，8 个 uint32 = 256 位
     struct vmemrw_item items[VMEM_BATCH_MAX];
+    uint8_t data[VMEM_BATCH_DATA_SIZE]; // 32KB 数据区，由内核直接填充
 };
 
 enum request_op
