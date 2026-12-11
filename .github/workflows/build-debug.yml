@@ -1,4 +1,4 @@
-name: Build ti.ko (debug: 6.12 / 6.18)
+name: Build ti.ko (debug 6.12 6.18)
 
 # 多版本矩阵：一次触发把 5.10 ~ 6.6 区间的目标内核全编译一遍。
 # 模块名已从 lsdriver 改成 ti（Makefile obj-m += ti.o），产物为 ti.ko，modinfo name=ti。
@@ -159,12 +159,6 @@ jobs:
             echo "::warning::未找到任何 .ko 产物"
           fi
           cp -f build.log dist/build.log 2>/dev/null || true
-          echo "===== 自动生成的 *.mod.c（失败时定位用）====="
-          for f in lsdriver/*.mod.c; do
-            [[ -f "$f" ]] || continue
-            echo "----- $f -----"
-            cat -n "$f" | sed -n '1,80p'
-          done
 
       - name: 任务摘要
         if: always()
