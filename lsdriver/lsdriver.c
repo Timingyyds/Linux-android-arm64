@@ -140,13 +140,12 @@ static int DispatchThreadFunction(void *data)
                     break;
                 case request_op_vmem_read_batch:
                     /*
-                     * 批量读：一次请求搬最多 32 个分散区块（共用 user_buffer）。
-                     * 目的只有一个 —— 把「一页一次线程唤醒」变成「一条请求一批页」，
-                     * 客户端实测单请求冷态 45~77us，热态 4~9us，批量后差距不再放大到整帧。
+                     * 批量读：一次请求搬最多 256 个分散区块，数据直接落在
+                     * vbatch_info.data[]（32KB）里，不再借用 4KB user_buffer。
+                     * 1 万条读 ≈ 40 条请求（原来 32 条/请求要 313 条）。
                      */
                     __atomic_store_n(&req->status,
-                                     virtual_memory_batch_read(req->tgid, &req->vbatch_info,
-                                                               req->vmemrw_info.user_buffer),
+                                     virtual_memory_batch_read(req->tgid, &req->vbatch_info),
                                      __ATOMIC_RELAXED);
                     break;
                 case request_op_touch_init:
