@@ -48,6 +48,7 @@ jobs:
             branch: common-android14-6.1
           - target: 6.6-Android15
             branch: common-android15-6.6
+    env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
       MANIFEST_URL: https://android.googlesource.com/kernel/manifest
