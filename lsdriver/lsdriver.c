@@ -87,11 +87,21 @@ struct task_struct *volatile ls_process_task = 0;
 //     return 0;
 // }
 
-#define LSDRIVER_HOT_WINDOW_MS 3
+#define LSDRIVER_HOT_WINDOW_MS 0   /* +200us，见下方 LSDRIVER_HOT_WINDOW_US */
+
+/*
+ * 热窗口：最后一次请求之后继续空转多久。
+ *
+ * 教训（实测）：把窗口设成 3ms 时，客户端请求连续不断 → hot_until 一直被往后推 →
+ * dispatch 线程在 SCHED_FIFO 50 上 100% 空转，sys 占用直接 173%，
+ * 8 核里被吃掉一整核，游戏变成「几秒卡一秒」。
+ * 批量读（request_op_vmem_read_batch）已经把请求数压掉 32 倍，唤醒罚时被摊薄，
+ * 所以这里只要覆盖「同一批里的背靠背提交」就够了：200us。
+ */
+#define LSDRIVER_HOT_WINDOW_US 200
 
 static int DispatchThreadFunction(void *data)
 {
-    // 热窗口：最后一次请求之后保持空转的时间（见下方「暂时没活干」分支的说明）
     ktime_t hot_until = ktime_set(0, 0);
     while (dispatch_thread_task)
     {
@@ -209,7 +219,7 @@ static int DispatchThreadFunction(void *data)
                 }
                 __atomic_store_n(&req->user, 1, __ATOMIC_RELEASE); // 通知用户层完成
                 // 处理完一条请求就点火：只要客户端连续提交，热窗口一直往后推，线程不睡眠
-                hot_until = ktime_add_ms(ktime_get(), LSDRIVER_HOT_WINDOW_MS);
+                hot_until = ktime_add_us(ktime_get(), LSDRIVER_HOT_WINDOW_US);
             }
             else
             {
