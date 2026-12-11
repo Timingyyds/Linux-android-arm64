@@ -83,6 +83,7 @@ jobs:
 
           # KERNELS_ROOT=/root，脚本内部拼接 /root/<目标名>
           sudo mkdir -p /root
+          sudo chmod 755 /root
           sudo ln -sfn "$SRC" "/root/$KERNEL_TARGET"
 
           # DRIVER_SRC 写死为作者本机路径，这里软链到仓库内的驱动源码
@@ -116,7 +117,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist
           shopt -s nullglob
-          for f in lsdriver/byte_stream/*.ko lsdriver/*.ko; do
+          for f in "lsdriver/byte_stream/${KERNEL_TARGET}.ko" "lsdriver/${KERNEL_TARGET}.ko"; do
             [[ -f "$f" ]] || continue
             cp -f "$f" "dist/$(basename "$f")"
             echo "产物: $f"
