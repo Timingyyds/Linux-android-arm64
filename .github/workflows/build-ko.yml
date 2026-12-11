@@ -26,7 +26,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: build-ko-${{ github.ref }}-${{ matrix.target }}
+  group: build-ko-${{ github.ref }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
