@@ -36,25 +36,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.gen.outputs.matrix }}
-    steps:
-      - id: gen
-        env:
-          TARGET: ${{ github.event.inputs.target }}
-        run: |
-          python3 -c 'import json,os; a={"5.10-Android12":"common-android12-5.10","5.10-Android13":"common-android13-5.10","5.15-Android13":"common-android13-5.15","6.1-Android14":"common-android14-6.1","6.6-Android15":"common-android15-6.6"}; t=(os.environ.get("TARGET") or "").strip(); ks=[t] if t else list(a); print("matrix="+json.dumps([{"target":k,"branch":a[k]} for k in ks]))' >> "$GITHUB_OUTPUT"
-
   build:
-    name: build ti.ko (${{ matrix.target }})
-    needs: plan
+    name: build ti.ko (6.6-Android15)
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+      matrix:
+        include:
+          - target: 6.6-Android15
+            branch: common-android15-6.6
     env:
       KERNEL_TARGET: ${{ matrix.target }}
       MANIFEST_BRANCH: ${{ matrix.branch }}
