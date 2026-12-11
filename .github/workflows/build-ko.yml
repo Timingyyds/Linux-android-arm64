@@ -37,7 +37,7 @@ concurrency:
 
 jobs:
   build:
-    name: build ti.ko (6.6-Android15)
+    name: build ti.ko (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
@@ -127,6 +127,18 @@ jobs:
           PY
           sed -n '648,672p' lsdriver/break_point.h
 
+      - name: 安装 legacy 构建依赖（libyaml）
+        run: |
+          set -euo pipefail
+          # 5.10-Android12 走 legacy build/build.sh 路径，会编译 scripts/dtc/yamltree.c，
+          # 它 include <yaml.h>；ubuntu-latest 没预装 libyaml-dev，实测报
+          # fatal error: 'yaml.h' file not found。只装这一个包，不额外拉别的。
+          if ! dpkg -s libyaml-dev >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq libyaml-dev
+          fi
+          dpkg -s libyaml-dev | grep -E '^(Status|Version)'
+
       - name: 加 swap（老内核 bazel 峰值内存超过 runner 物理内存）
         run: |
           set -euo pipefail
@@ -150,7 +162,13 @@ jobs:
           # 并给 bazel 自身设 JVM 上限，避免 16G 机器上 4 并发把内存打爆。
           NPROC=$(nproc)
           MEM_MB=$(awk '/MemTotal/{print int($2/1024)}' /proc/meminfo)
-          JOBS=$(( MEM_MB / 3584 ))
+          # 老内核（5.10/5.15）的 kernel_aarch64 link 与 dtc 单任务峰值可达 4~6G，
+          # 16G + 10G swap 在 --jobs=4 下仍被 OOM（实测 exit 143 两次）。
+          # 按"每并发 7G"保守反推，并且 5.1x 硬性封顶 2。
+          JOBS=$(( MEM_MB / 7168 ))
+          case "$KERNEL_TARGET" in
+            5.10-*|5.15-*) JOBS=2 ;;
+          esac
           [ "$JOBS" -lt 1 ] && JOBS=1
           [ "$JOBS" -gt "$NPROC" ] && JOBS=$NPROC
           echo "内存 ${MEM_MB}MB / ${NPROC} 核 -> bazel jobs=${JOBS}"
