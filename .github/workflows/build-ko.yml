@@ -37,13 +37,21 @@ concurrency:
 
 jobs:
   build:
-    name: build ti.ko (6.6-Android15)
+    name: build ti.ko (${{ matrix.target }})
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:
       fail-fast: false
       matrix:
         include:
+          - target: 5.10-Android12
+            branch: common-android12-5.10
+          - target: 5.10-Android13
+            branch: common-android13-5.10
+          - target: 5.15-Android13
+            branch: common-android13-5.15
+          - target: 6.1-Android14
+            branch: common-android14-6.1
           - target: 6.6-Android15
             branch: common-android15-6.6
     env:
