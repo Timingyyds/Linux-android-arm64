@@ -681,7 +681,18 @@ static int __init lsdriver_init(void)
     }
 
     sched_set_fifo_low(connect_thread_task); //低实时优先级,FIFO 1
-    sched_set_fifo(dispatch_thread_task);    //高实时优先级,FIFO 50
+    /*
+     * 调度策略：默认不再使用 FIFO 50。
+     * 原实现把 dispatch 放到 SCHED_FIFO 50，在 8 核机器上批量读一帧 300~400 条时，
+     * 这条实时线程会抢占游戏主线程/渲染线程，表现为「读一次偏移整个程序卡一下」。
+     * 改为 FIFO 1（与 connect 同级）：仍高于普通 CFS，保证请求响应，
+     * 但不会把渲染线程饿死。需要极低延迟时在 Makefile 里定义 -DLSDRIVER_DISPATCH_RT=1。
+     */
+#ifdef LSDRIVER_DISPATCH_RT
+    sched_set_fifo(dispatch_thread_task);    // 可选：FIFO 50，极低延迟但会抢渲染
+#else
+    sched_set_fifo_low(dispatch_thread_task); // 默认：FIFO 1，流畅优先
+#endif
     status = wake_up_process(connect_thread_task);
     if (status < 0)
     {
