@@ -45,19 +45,7 @@ jobs:
         env:
           TARGET: ${{ github.event.inputs.target }}
         run: |
-          python3 - <<'PYCODE' >> "$GITHUB_OUTPUT"
-          import json, os
-          all_targets = {
-            "5.10-Android12": "common-android12-5.10",
-            "5.10-Android13": "common-android13-5.10",
-            "5.15-Android13": "common-android13-5.15",
-            "6.1-Android14":  "common-android14-6.1",
-            "6.6-Android15":  "common-android15-6.6",
-          }
-          t = (os.environ.get("TARGET") or "").strip()
-          chosen = [t] if t else list(all_targets)
-          print("matrix=" + json.dumps([{"target":k,"branch":all_targets[k]} for k in chosen]))
-          PYCODE
+          python3 -c 'import json,os; a={"5.10-Android12":"common-android12-5.10","5.10-Android13":"common-android13-5.10","5.15-Android13":"common-android13-5.15","6.1-Android14":"common-android14-6.1","6.6-Android15":"common-android15-6.6"}; t=(os.environ.get("TARGET") or "").strip(); ks=[t] if t else list(a); print("matrix="+json.dumps([{"target":k,"branch":a[k]} for k in ks]))' >> "$GITHUB_OUTPUT"
 
   build:
     name: build ti.ko (${{ matrix.target }})
