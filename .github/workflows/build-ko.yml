@@ -153,7 +153,6 @@ jobs:
           {
             echo "build --jobs=${JOBS}"
             echo "build --local_ram_resources=$(( MEM_MB * 3 / 4 ))"
-            echo "build --host_jvm_args=-Xmx2g"
           } > "$HOME/.bazelrc"
           cat "$HOME/.bazelrc"
           cd "$GITHUB_WORKSPACE"
