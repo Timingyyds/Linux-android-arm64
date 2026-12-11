@@ -475,10 +475,15 @@ static inline int linear_write_physical(phys_addr_t paddr, const void *buffer, s
 }
 
 // 进程读写
+// 文件级 mm 缓存：virtual_memory_rw() 与 virtual_memory_batch_read() 共用，
+// 避免批量读在每条 miss 时反复 get_mm_by_pid()/mmput() 破坏缓存。
+static pid_t vmem_cached_pid = 0;
+static struct mm_struct *vmem_cached_mm = NULL;
+
 static int virtual_memory_rw(enum request_op op, pid_t pid, uint64_t vaddr, void *buffer, size_t size)
 {
-    static pid_t cached_pid = 0;
-    static struct mm_struct *cached_mm = NULL;
+    pid_t cached_pid = vmem_cached_pid;
+    struct mm_struct *cached_mm = vmem_cached_mm;
 
     uint64_t current_vaddr = untagged_addr(vaddr);
     size_t bytes_processed = 0;
@@ -489,8 +494,8 @@ static int virtual_memory_rw(enum request_op op, pid_t pid, uint64_t vaddr, void
     if (pid == 0)
     {
         if (cached_mm) mmput(cached_mm);
-        cached_mm = NULL;
-        cached_pid = 0;
+        vmem_cached_mm = NULL;
+        vmem_cached_pid = 0;
         return 0;
     }
     //参数检查往后移
@@ -555,6 +560,8 @@ static int virtual_memory_rw(enum request_op op, pid_t pid, uint64_t vaddr, void
         current_vaddr += bytes_this_page;
     }
 
+    vmem_cached_pid = cached_pid;
+    vmem_cached_mm = cached_mm;
     return (bytes_done == 0) ? status : (int)bytes_done;
 }
 
@@ -567,11 +574,23 @@ static int virtual_memory_rw(enum request_op op, pid_t pid, uint64_t vaddr, void
  *
  * 返回：成功条数（>0）；全部失败返回 -EFAULT；参数非法返回 -EINVAL。
  */
+// 同页缓存：一帧里 300~400 个偏移往往扎堆在少数几页（实体数组），
+// 原来每条都重新走一遍 PGD→P4D→PUD→PMD→PTE。这里把本次批量里已翻译过的页缓存起来，
+// 同页后续条目直接复用物理基址，只做一次加法 + memcpy。
+#define VMEM_PAGE_CACHE_MAX 64
+struct vmem_page_cache_entry
+{
+    unsigned long va_page;  // 页对齐的虚拟地址（已 untag）
+    phys_addr_t pa_page;    // 对应物理页基址
+};
+
 static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint8_t *user_buffer)
 {
     int done = 0;
     int fail_mask = 0;
     int count;
+    struct vmem_page_cache_entry cache[VMEM_PAGE_CACHE_MAX];
+    unsigned int cache_used = 0;
 
     if (!batch || !user_buffer) return -EINVAL;
 
@@ -582,7 +601,7 @@ static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint
     for (int i = 0; i < count; i++)
     {
         const struct vmemrw_item *it = &batch->items[i];
-        int ret;
+        int ret = -EFAULT;
 
         /* 越界检查放在这边做，内核里不做任何假设 */
         if (!it->len || it->len > PAGE_SIZE || it->off > 0x1000u ||
@@ -592,7 +611,62 @@ static int virtual_memory_batch_read(pid_t pid, struct vmemrw_batch *batch, uint
             continue;
         }
 
-        ret = virtual_memory_rw(request_op_vmem_read, pid, it->addr, user_buffer + it->off, it->len);
+        {
+            uint64_t va = untagged_addr(it->addr);
+            unsigned long va_page = va & PAGE_MASK;
+            phys_addr_t pa_page = 0;
+            bool hit = false;
+
+            for (unsigned int k = 0; k < cache_used; k++)
+            {
+                if (cache[k].va_page == va_page)
+                {
+                    pa_page = cache[k].pa_page;
+                    hit = true;
+                    break;
+                }
+            }
+
+            if (!hit)
+            {
+                // 复用 virtual_memory_rw 按 pid 缓存的 mm（文件级 vmem_cached_mm）。
+                // 若 pid 变了或尚未缓存，先调一次最小读触发其 mm 查找/缓存，
+                // 再直接用缓存的 mm 翻译，避免本函数自己 get/put 破坏引用。
+                struct mm_struct *mm = NULL;
+                if (vmem_cached_mm && vmem_cached_pid == pid)
+                {
+                    mm = vmem_cached_mm;
+                }
+                else
+                {
+                    uint8_t probe = 0;
+                    virtual_memory_rw(request_op_vmem_read, pid, va, &probe, 1);
+                    if (vmem_cached_mm && vmem_cached_pid == pid) mm = vmem_cached_mm;
+                }
+                if (mm && walk_translate_va_to_pa(mm, va_page, &pa_page) == 0 &&
+                    cache_used < VMEM_PAGE_CACHE_MAX)
+                {
+                    cache[cache_used].va_page = va_page;
+                    cache[cache_used].pa_page = pa_page;
+                    cache_used++;
+                }
+            }
+
+            // 页内直读：命中缓存时不再走完整 virtual_memory_rw 的逐页循环
+            if (pa_page && (va & ~PAGE_MASK) + it->len <= PAGE_SIZE)
+            {
+                phys_addr_t paddr = pa_page + (va & ~PAGE_MASK);
+                ret = linear_read_physical(paddr, user_buffer + it->off, it->len);
+                if (ret >= 0) ret = 0;
+            }
+        }
+
+        // 缓存 miss / 跨页 / 失败时退回原路径，保证行为完全一致
+        if (ret != 0)
+        {
+            ret = virtual_memory_rw(request_op_vmem_read, pid, it->addr, user_buffer + it->off, it->len);
+        }
+
         if (ret < 0)
         {
             /* 失败时 virtual_memory_rw 已经把这段清零，客户端拿到的是 0 而不是脏数据 */
